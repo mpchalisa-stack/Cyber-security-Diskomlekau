@@ -4,6 +4,7 @@
   --surface-elevated: #1b2830;
   --surface-highlight: #21313b;
   --border: #2b3e4a;
+  --border-bright: #3a5464;
   --green: #2ecc71;
   --green-dark: #163826;
   --cyan: #38bdf8;
@@ -63,9 +64,9 @@ body {
   color: var(--text-sec);
 }
 
-.topbar-actions { display: flex; align-items: center; gap: 8px; }
+.topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-.link-pill, .btn-install {
+.link-pill, .btn-install, .pwa-badge {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -75,8 +76,8 @@ body {
   font-family: monospace;
   font-weight: 700;
   font-size: 0.78rem;
-  cursor: pointer;
 }
+.link-pill, .btn-install { cursor: pointer; }
 .link-pill.active {
   background: var(--green-dark);
   border: 1px solid #256d46;
@@ -91,6 +92,14 @@ body {
   background: var(--cyan-dark);
   border: 1px solid #23648a;
   color: var(--cyan);
+}
+.btn-install.ready {
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+.pwa-badge {
+  background: var(--green-dark);
+  border: 1px solid #256d46;
+  color: var(--green);
 }
 .pulse-dot {
   width: 8px;
@@ -195,6 +204,85 @@ body {
 .btn-tactical.red { background: var(--red-dark); border-color: #8e2b2a; color: var(--red); }
 .btn-tactical:disabled { opacity: 0.55; cursor: wait; }
 
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filter-chip {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--text-sec);
+  font-family: monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.filter-chip.active {
+  background: var(--cyan-dark);
+  border-color: #23648a;
+  color: var(--cyan);
+}
+
+.batch-bar {
+  background: rgba(19, 45, 61, 0.72);
+  border: 1px solid #23648a;
+  border-radius: 4px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.batch-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.batch-bar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.batch-badge {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid #23648a;
+  color: var(--cyan);
+  padding: 3px 7px;
+  border-radius: 3px;
+  font-family: monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.batch-label {
+  font-family: monospace;
+  font-size: 0.72rem;
+  color: var(--text);
+  font-weight: 700;
+}
+.btn-icon-clear {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text-sec);
+  cursor: pointer;
+  font-weight: 700;
+}
+.batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.batch-actions .btn-tactical {
+  flex: 1 1 180px;
+}
+
 .qr-head {
   display: flex;
   justify-content: space-between;
@@ -230,11 +318,24 @@ body {
   color: var(--text-muted);
   background: var(--bg-deep);
 }
+.device-table th.col-check,
+.device-table td.col-check {
+  width: 44px;
+  text-align: center;
+  padding: 6px;
+}
+.tactical-checkbox {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
 .device-table td {
   padding: 10px 8px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
 }
+.device-table tr.checked { background: rgba(19, 45, 61, 0.45); }
 .device-table tr.selected { background: var(--surface-highlight); }
 
 .risk-badge {
@@ -300,7 +401,7 @@ textarea, .tactical-dialog input {
   border-radius: 4px;
   padding: 10px;
 }
-.forensic-box.highlight { background: var(--surface-elevated); border-color: #3a5464; }
+.forensic-box.highlight { background: var(--surface-elevated); border-color: var(--border-bright); }
 .forensic-label { font-size: 0.7rem; font-family: monospace; color: var(--text-sec); font-weight: 700; margin-bottom: 4px; }
 .forensic-box p { margin: 0; font-size: 0.84rem; line-height: 1.45; }
 
@@ -321,17 +422,50 @@ textarea, .tactical-dialog input {
 .alert-tag { font-size: 0.72rem; font-family: monospace; font-weight: 700; }
 .alert-detail { font-size: 0.76rem; color: var(--text-sec); margin-top: 4px; }
 
+.tactical-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: 4px;
+  background: var(--surface-elevated);
+  border: 1px solid #23648a;
+  color: var(--text);
+  font-size: 0.82rem;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
 .tactical-dialog {
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 16px;
-  width: min(420px, 92vw);
+  width: min(460px, 92vw);
+}
+.tactical-dialog::backdrop {
+  background: rgba(5, 8, 11, 0.75);
+}
+.tactical-dialog h3 {
+  margin-top: 0;
+  font-size: 1rem;
+  letter-spacing: 0.04em;
 }
 .tactical-dialog form { display: flex; flex-direction: column; gap: 10px; }
 .tactical-dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--text-sec); }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.install-steps {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text);
+}
 
 @media (max-width: 1080px) {
   .command-layout { grid-template-columns: 1fr; }

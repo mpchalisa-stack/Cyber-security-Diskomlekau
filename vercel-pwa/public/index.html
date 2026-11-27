@@ -12,7 +12,8 @@
   <meta name="apple-mobile-web-app-title" content="MOSFAD Diskomlekau" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -21,11 +22,12 @@
       <img src="/icons/icon-192.png" alt="Logo Diskomlekau MOSFAD" class="brand-badge" />
       <div class="brand-text">
         <h1>MOSFAD: Mobile Security and Forensic Analyzer Diskomlekau</h1>
-        <span class="brand-sub">TACTICAL COMMAND &amp; LIVE GEMINI FORENSIC ANALYZER</span>
+        <span class="brand-sub">TACTICAL COMMAND &amp; LIVE GEMINI FORENSIC ANALYZER • PWA</span>
       </div>
     </div>
     <div class="topbar-actions">
-      <button id="installPwaBtn" class="btn-install hidden" type="button">INSTALL PWA</button>
+      <span id="pwaModeBadge" class="pwa-badge hidden">PWA STANDALONE</span>
+      <button id="installPwaBtn" class="btn-install" type="button">INSTAL PWA</button>
       <button id="tacticalLinkBtn" class="link-pill active" type="button">
         <span class="pulse-dot"></span>
         <span id="tacticalLinkLabel">TACTICAL LINK: ACTIVE</span>
@@ -103,21 +105,45 @@
 
       <!-- PANEL TENGAH -->
       <section class="col-center">
-        <div class="panel">
+        <div id="command-center" class="panel">
           <div class="panel-header">
             <span class="bar cyan"></span>
             <h2>DEVICE COMMAND CENTER</h2>
             <span id="deviceCountBadge" class="header-meta">7 UNIT</span>
           </div>
           <div class="panel-body">
+            <div id="riskFilterBar" class="filter-bar" role="group" aria-label="Filter Tingkat Risiko"></div>
+
+            <div id="batchActionBar" class="batch-bar hidden" role="region" aria-label="Aksi Massal Perangkat">
+              <div class="batch-bar-head">
+                <div class="batch-bar-title">
+                  <span id="batchSelectedCount" class="batch-badge">0 DIPILIH</span>
+                  <span class="batch-label">AKSI MASSAL PERANGKAT</span>
+                </div>
+                <button id="batchClearBtn" class="btn-icon-clear" type="button" title="Batalkan pilihan" aria-label="Batalkan pilihan perangkat">✕</button>
+              </div>
+              <div class="batch-actions">
+                <button id="batchIsolateBtn" class="btn-tactical red" type="button">ISOLASI MASSAL (0)</button>
+                <button id="batchReEnrollBtn" class="btn-tactical green" type="button">RE-ENROLL MDM (0)</button>
+              </div>
+            </div>
+
             <div class="table-wrap">
               <table class="device-table">
                 <thead>
                   <tr>
+                    <th class="col-check">
+                      <input
+                        id="selectAllCheckbox"
+                        class="tactical-checkbox"
+                        type="checkbox"
+                        aria-label="Pilih semua perangkat yang tampil"
+                      />
+                    </th>
                     <th>CALLSIGN</th>
                     <th>MODEL</th>
                     <th>LAST SYNC</th>
-                    <th>BACKGROUND DATA (MB)</th>
+                    <th>BG DATA (MB)</th>
                     <th>RISK LEVEL</th>
                   </tr>
                 </thead>
@@ -127,7 +153,7 @@
           </div>
         </div>
 
-        <div class="panel">
+        <div id="forensic-report" class="panel">
           <div class="panel-header">
             <span class="bar green"></span>
             <h2>AI FORENSIC REPORT (INDONESIAN)</h2>
@@ -191,6 +217,8 @@
     </section>
   </main>
 
+  <div id="tacticalToast" class="tactical-toast hidden" role="status" aria-live="polite"></div>
+
   <dialog id="enrollDialog" class="tactical-dialog">
     <form id="enrollForm" method="dialog">
       <h3>ENROLL PERANGKAT TAKTIS BARU</h3>
@@ -208,6 +236,23 @@
         <button type="submit" class="btn-tactical green">ENROLL</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="installGuideDialog" class="tactical-dialog">
+    <div class="install-guide-content">
+      <h3>INSTAL MOSFAD SEBAGAI APLIKASI (PWA)</h3>
+      <p id="installGuideIntro" class="muted">
+        Aplikasi ini mendukung instalasi langsung ke layar utama / desktop agar dapat dijalankan secara mandiri (standalone) dan menyimpan cache lokal.
+      </p>
+      <ul id="installGuideSteps" class="install-steps">
+        <li><strong>Chrome / Edge Desktop:</strong> Klik ikon <em>Install</em> (monitor + panah) di ujung kanan bilah alamat browser, atau buka menu ⋮ → <em>Simpan dan bagikan</em> → <em>Instal halaman sebagai aplikasi</em>.</li>
+        <li><strong>Android (Chrome):</strong> Buka menu ⋮ → pilih <em>Instal aplikasi</em> atau <em>Tambahkan ke layar utama</em>.</li>
+        <li><strong>iPhone / iPad (Safari):</strong> Ketuk tombol <em>Bagikan (Share)</em> lalu pilih <em>Tambah ke Layar Utama (Add to Home Screen)</em>.</li>
+      </ul>
+      <div class="dialog-actions">
+        <button id="closeInstallGuideBtn" type="button" class="btn-tactical cyan">MENGERTI</button>
+      </div>
+    </div>
   </dialog>
 
   <script src="/app.js"></script>

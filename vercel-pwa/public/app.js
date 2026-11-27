@@ -87,13 +87,25 @@ const DEFAULT_DEVICES = [
   }
 ];
 
+const RISK_FILTERS = ["SECURE", "WATCH", "CRITICAL", "ISOLATED"];
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        offlineCache: Boolean(parsed.offlineCache),
+        devices: Array.isArray(parsed.devices) && parsed.devices.length ? parsed.devices : DEFAULT_DEVICES,
+        alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
+        reportsByDevice: parsed.reportsByDevice || {},
+        selectedDeviceId: parsed.selectedDeviceId || DEFAULT_DEVICES[1].id,
+        settings: parsed.settings || { enrollment: true, allowMgmt: true, autoJoin: true }
+      };
+    }
   } catch (_) {}
   return {
-    offlineCache: !navigator.onLine,
+    offlineCache: typeof navigator !== "undefined" ? !navigator.onLine : false,
     devices: DEFAULT_DEVICES,
     alerts: [],
     reportsByDevice: {},
@@ -103,7 +115,19 @@ function loadState() {
 }
 
 let state = loadState();
+let selectedFilter = null;
+const checkedDeviceIds = new Set();
 let deferredInstallPrompt = null;
+let toastTimer = null;
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function saveState() {
   try {
@@ -115,8 +139,55 @@ function clockNow() {
   return new Date().toTimeString().slice(0, 8);
 }
 
+function syncStampNow() {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${dd}/${hh}:${mm} ARD`;
+}
+
+function showToast(message) {
+  const toast = document.getElementById("tacticalToast");
+  if (!toast) return;
+  toast.textContent = message;
+  toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.classList.add("hidden");
+  }, 3600);
+}
+
 function getSelectedDevice() {
   return state.devices.find((d) => d.id === state.selectedDeviceId) || state.devices[0];
+}
+
+function getVisibleDevices() {
+  if (!selectedFilter) return state.devices;
+  return state.devices.filter((d) => d.riskLevel === selectedFilter);
+}
+
+function isStandaloneMode() {
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function renderInstallUi() {
+  const installBtn = document.getElementById("installPwaBtn");
+  const modeBadge = document.getElementById("pwaModeBadge");
+  if (!installBtn || !modeBadge) return;
+
+  if (isStandaloneMode()) {
+    installBtn.classList.add("hidden");
+    modeBadge.classList.remove("hidden");
+  } else {
+    modeBadge.classList.add("hidden");
+    installBtn.classList.remove("hidden");
+    installBtn.classList.toggle("ready", Boolean(deferredInstallPrompt));
+    installBtn.textContent = deferredInstallPrompt ? "INSTAL APLIKASI" : "INSTAL PWA";
+  }
 }
 
 function renderKpis() {
@@ -139,29 +210,119 @@ function renderLinkButton() {
   label.textContent = state.offlineCache ? "TACTICAL LINK: OFFLINE CACHE" : "TACTICAL LINK: ACTIVE";
 }
 
+function renderRiskFilters() {
+  const bar = document.getElementById("riskFilterBar");
+  if (!bar) return;
+  bar.innerHTML = "";
+
+  const makeChip = (label, filterValue) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `filter-chip ${selectedFilter === filterValue ? "active" : ""}`;
+    btn.textContent = label;
+    btn.addEventListener("click", () => {
+      selectedFilter = selectedFilter === filterValue ? null : filterValue;
+      renderRiskFilters();
+      renderDevices();
+    });
+    return btn;
+  };
+
+  bar.appendChild(makeChip(`SEMUA (${state.devices.length})`, null));
+  RISK_FILTERS.forEach((level) => {
+    const count = state.devices.filter((d) => d.riskLevel === level).length;
+    bar.appendChild(makeChip(`${level} (${count})`, level));
+  });
+}
+
+function renderBatchActionBar() {
+  const bar = document.getElementById("batchActionBar");
+  if (!bar) return;
+
+  const validCheckedCount = state.devices.filter((d) => checkedDeviceIds.has(d.id)).length;
+  if (validCheckedCount === 0) {
+    bar.classList.add("hidden");
+    return;
+  }
+
+  bar.classList.remove("hidden");
+  document.getElementById("batchSelectedCount").textContent = `${validCheckedCount} DIPILIH`;
+  document.getElementById("batchIsolateBtn").textContent = `ISOLASI MASSAL (${validCheckedCount})`;
+  document.getElementById("batchReEnrollBtn").textContent = `RE-ENROLL MDM (${validCheckedCount})`;
+}
+
 function renderDevices() {
   const tbody = document.getElementById("deviceTableBody");
-  document.getElementById("deviceCountBadge").textContent = `${state.devices.length} UNIT`;
+  const visibleDevices = getVisibleDevices();
+  document.getElementById("deviceCountBadge").textContent = `${visibleDevices.length}/${state.devices.length} UNIT`;
   tbody.innerHTML = "";
 
-  state.devices.forEach((dev) => {
+  const selectAllCheckbox = document.getElementById("selectAllCheckbox");
+  const checkedVisibleCount = visibleDevices.filter((d) => checkedDeviceIds.has(d.id)).length;
+  if (selectAllCheckbox) {
+    selectAllCheckbox.disabled = visibleDevices.length === 0;
+    selectAllCheckbox.checked = visibleDevices.length > 0 && checkedVisibleCount === visibleDevices.length;
+    selectAllCheckbox.indeterminate =
+      checkedVisibleCount > 0 && checkedVisibleCount < visibleDevices.length;
+  }
+
+  if (visibleDevices.length === 0) {
+    const emptyTr = document.createElement("tr");
+    emptyTr.innerHTML = `<td colspan="6" class="muted">Tidak ada perangkat dengan filter status ini.</td>`;
+    tbody.appendChild(emptyTr);
+    renderBatchActionBar();
+    return;
+  }
+
+  visibleDevices.forEach((dev) => {
+    const isSelected = dev.id === state.selectedDeviceId;
+    const isChecked = checkedDeviceIds.has(dev.id);
     const tr = document.createElement("tr");
-    if (dev.id === state.selectedDeviceId) tr.classList.add("selected");
+    if (isChecked) tr.classList.add("checked");
+    if (isSelected) tr.classList.add("selected");
+
     tr.innerHTML = `
-      <td><strong>${dev.callsign}</strong></td>
-      <td>${dev.model}</td>
-      <td>${dev.lastSync}</td>
-      <td>${dev.backgroundDataMb}</td>
-      <td><span class="risk-badge risk-${dev.riskLevel}">${dev.riskLevel}</span></td>
+      <td class="col-check">
+        <input
+          type="checkbox"
+          class="tactical-checkbox device-checkbox"
+          aria-label="Pilih ${escapeHtml(dev.callsign)}"
+          ${isChecked ? "checked" : ""}
+        />
+      </td>
+      <td><strong>${escapeHtml(dev.callsign)}</strong></td>
+      <td>${escapeHtml(dev.model)}</td>
+      <td>${escapeHtml(dev.lastSync)}</td>
+      <td>${Number(dev.backgroundDataMb)}</td>
+      <td><span class="risk-badge risk-${escapeHtml(dev.riskLevel)}">${escapeHtml(dev.riskLevel)}</span></td>
     `;
+
+    const checkbox = tr.querySelector(".device-checkbox");
+    const checkCell = tr.querySelector(".col-check");
+    checkCell.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (e.target !== checkbox) {
+        checkbox.checked = !checkbox.checked;
+      }
+      if (checkbox.checked) {
+        checkedDeviceIds.add(dev.id);
+      } else {
+        checkedDeviceIds.delete(dev.id);
+      }
+      renderDevices();
+    });
+
     tr.addEventListener("click", () => {
       state.selectedDeviceId = dev.id;
       saveState();
       renderDevices();
       renderSelectedReport();
     });
+
     tbody.appendChild(tr);
   });
+
+  renderBatchActionBar();
 }
 
 function renderSelectedReport() {
@@ -190,7 +351,8 @@ function renderSelectedReport() {
     document.getElementById("repIrt").textContent = cached.irtRecommendation;
   } else {
     document.getElementById("reportThreatScore").textContent = "SKOR: BELUM DIANALISIS";
-    document.getElementById("repWiretap").textContent = "Klik ANALISIS LOG VIA /api/analyze untuk analisis forensik Gemini real-time.";
+    document.getElementById("repWiretap").textContent =
+      "Klik ANALISIS LOG VIA /api/analyze untuk analisis forensik Gemini real-time.";
     document.getElementById("repTraffic").textContent = "-";
     document.getElementById("repPrivacy").textContent = "-";
     document.getElementById("repIrt").textContent = "-";
@@ -203,18 +365,19 @@ function renderAlerts() {
   container.innerHTML = "";
 
   if (state.alerts.length === 0) {
-    container.innerHTML = `<p class="muted">Belum ada alert tercatat. Jalankan analisis <code>/api/analyze</code> atau tindakan IRT.</p>`;
+    container.innerHTML =
+      `<p class="muted">Belum ada alert tercatat. Jalankan analisis <code>/api/analyze</code> atau tindakan IRT.</p>`;
     return;
   }
 
   state.alerts.forEach((item) => {
     const div = document.createElement("div");
-    div.className = `alert-card ${item.severity}`;
+    div.className = `alert-card ${escapeHtml(item.severity)}`;
     div.innerHTML = `
-      <div class="alert-time">${item.timestamp}</div>
-      <div class="alert-title">${item.title}</div>
-      <div class="alert-tag">${item.callsign} // ${item.severity}</div>
-      <div class="alert-detail">${item.detail}</div>
+      <div class="alert-time">${escapeHtml(item.timestamp)}</div>
+      <div class="alert-title">${escapeHtml(item.title)}</div>
+      <div class="alert-tag">${escapeHtml(item.callsign)} // ${escapeHtml(item.severity)}</div>
+      <div class="alert-detail">${escapeHtml(item.detail)}</div>
     `;
     div.addEventListener("click", () => {
       const target = state.devices.find((d) => d.callsign === item.callsign);
@@ -272,6 +435,7 @@ async function runBackendAnalysis() {
     }
 
     dev.lastAnalyzedLog = rawLog;
+    dev.lastSync = syncStampNow();
     if (!dev.isIsolated && data.riskLevel) {
       dev.riskLevel = data.riskLevel;
     }
@@ -290,6 +454,7 @@ async function runBackendAnalysis() {
 
     saveState();
     renderKpis();
+    renderRiskFilters();
     renderDevices();
     renderSelectedReport();
     renderAlerts();
@@ -299,6 +464,82 @@ async function runBackendAnalysis() {
   } finally {
     btn.disabled = false;
   }
+}
+
+function batchIsolateSelected() {
+  const targets = state.devices.filter((d) => checkedDeviceIds.has(d.id));
+  if (targets.length === 0) return;
+
+  const nowTime = clockNow();
+  const stamp = syncStampNow();
+  const newlyIsolated = [];
+
+  targets.forEach((dev) => {
+    if (!dev.isIsolated) newlyIsolated.push(dev);
+    dev.isIsolated = true;
+    dev.riskLevel = "ISOLATED";
+    dev.lastSync = stamp;
+  });
+
+  newlyIsolated.forEach((dev) => {
+    state.alerts.unshift({
+      id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: nowTime,
+      title: "BATCH IRT ISOLATION",
+      callsign: dev.callsign,
+      severity: "OPERATIONAL",
+      detail: "Isolasi massal aktif; Tim IRT Diskomlekau dikirim dan akses jaringan diputus."
+    });
+  });
+
+  checkedDeviceIds.clear();
+  saveState();
+  renderKpis();
+  renderRiskFilters();
+  renderDevices();
+  renderSelectedReport();
+  renderAlerts();
+
+  showToast(
+    newlyIsolated.length > 0
+      ? `${newlyIsolated.length} perangkat diisolasi massal & Tim IRT dikirim.`
+      : `${targets.length} perangkat terpilih sudah dalam status ISOLATED.`
+  );
+}
+
+function batchReEnrollSelected() {
+  const targets = state.devices.filter((d) => checkedDeviceIds.has(d.id));
+  if (targets.length === 0) return;
+
+  const nowTime = clockNow();
+  const stamp = syncStampNow();
+
+  targets.forEach((dev) => {
+    dev.isIsolated = false;
+    dev.riskLevel = "SECURE";
+    dev.backgroundDataMb = 0;
+    dev.lastSync = stamp;
+    dev.lastAnalyzedLog = "";
+    dev.defaultLog = `enrollment=ZERO_TOUCH_REENROLLED unit=${dev.unitCode} selinux=ENFORCING`;
+    state.alerts.unshift({
+      id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: nowTime,
+      title: "BATCH RE-ENROLLED",
+      callsign: dev.callsign,
+      severity: "OPERATIONAL",
+      detail: `Re-enrollment MDM Zero-Touch (${dev.model}) selesai; status dipulihkan ke SECURE.`
+    });
+  });
+
+  checkedDeviceIds.clear();
+  saveState();
+  renderKpis();
+  renderRiskFilters();
+  renderDevices();
+  renderSelectedReport();
+  renderAlerts();
+
+  showToast(`${targets.length} perangkat berhasil di-re-enroll ke MDM Zero-Touch.`);
 }
 
 function downloadMdmProfile(format) {
@@ -313,15 +554,18 @@ function downloadMdmProfile(format) {
         null,
         2
       )
-    : `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>PayloadDisplayName</key><string>MOSFAD Diskomlekau MDM</string><key>ZeroTouchEnrollment</key><${state.settings.enrollment}/></dict></plist>`;
+    : `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>PayloadDisplayName</key>\n  <string>MOSFAD Diskomlekau MDM</string>\n  <key>ZeroTouchEnrollment</key>\n  <${state.settings.enrollment}/>\n</dict>\n</plist>`;
 
-  const blob = new Blob([content], { type: isJson ? "application/json" : "application/x-apple-aspen-config" });
+  const blob = new Blob([content], {
+    type: isJson ? "application/json" : "application/x-apple-aspen-config"
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = `mosfad-diskomlekau-mdm.${format}`;
   a.click();
   URL.revokeObjectURL(url);
+  showToast(`Profil MDM (.${format}) berhasil diunduh.`);
 }
 
 function drawTacticalQr() {
@@ -360,7 +604,30 @@ document.getElementById("tacticalLinkBtn").addEventListener("click", () => {
   saveState();
   renderLinkButton();
   renderKpis();
+  showToast(
+    state.offlineCache
+      ? "Mode OFFLINE CACHE aktif — Menggunakan data lokal tersimpan."
+      : "Tactical Link AKTIF — Siap terhubung ke /api/analyze."
+  );
 });
+
+document.getElementById("selectAllCheckbox").addEventListener("change", (e) => {
+  const visible = getVisibleDevices();
+  if (e.target.checked) {
+    visible.forEach((d) => checkedDeviceIds.add(d.id));
+  } else {
+    visible.forEach((d) => checkedDeviceIds.delete(d.id));
+  }
+  renderDevices();
+});
+
+document.getElementById("batchClearBtn").addEventListener("click", () => {
+  checkedDeviceIds.clear();
+  renderDevices();
+});
+
+document.getElementById("batchIsolateBtn").addEventListener("click", batchIsolateSelected);
+document.getElementById("batchReEnrollBtn").addEventListener("click", batchReEnrollSelected);
 
 document.getElementById("analyzeBackendBtn").addEventListener("click", runBackendAnalysis);
 
@@ -369,6 +636,10 @@ document.getElementById("isolateBtn").addEventListener("click", () => {
   if (!dev) return;
   dev.isIsolated = !dev.isIsolated;
   dev.riskLevel = dev.isIsolated ? "ISOLATED" : "SECURE";
+  dev.lastSync = syncStampNow();
+  if (!dev.isIsolated) {
+    dev.backgroundDataMb = 36;
+  }
   state.alerts.unshift({
     id: `alt-${Date.now()}`,
     timestamp: clockNow(),
@@ -381,9 +652,15 @@ document.getElementById("isolateBtn").addEventListener("click", () => {
   });
   saveState();
   renderKpis();
+  renderRiskFilters();
   renderDevices();
   renderSelectedReport();
   renderAlerts();
+  showToast(
+    dev.isIsolated
+      ? `Perintah isolasi & pengiriman Tim IRT untuk ${dev.callsign} aktif.`
+      : `Koneksi ${dev.callsign} dipulihkan ke status SECURE.`
+  );
 });
 
 document.getElementById("downloadJsonBtn").addEventListener("click", () => downloadMdmProfile("json"));
@@ -415,7 +692,7 @@ document.getElementById("enrollForm").addEventListener("submit", (e) => {
     id: `dev-${Date.now()}`,
     callsign,
     model,
-    lastSync: "BARU SAJA",
+    lastSync: syncStampNow(),
     backgroundDataMb: 0,
     riskLevel: "SECURE",
     unitCode,
@@ -435,24 +712,59 @@ document.getElementById("enrollForm").addEventListener("submit", (e) => {
   });
   saveState();
   renderKpis();
+  renderRiskFilters();
   renderDevices();
   renderSelectedReport();
   renderAlerts();
   enrollDialog.close();
+  showToast(`Perangkat ${callsign} berhasil di-enroll ke MOSFAD.`);
+});
+
+const installGuideDialog = document.getElementById("installGuideDialog");
+document.getElementById("closeInstallGuideBtn").addEventListener("click", () => {
+  installGuideDialog.close();
 });
 
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault();
   deferredInstallPrompt = e;
-  document.getElementById("installPwaBtn").classList.remove("hidden");
+  renderInstallUi();
+});
+
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  renderInstallUi();
+  showToast("MOSFAD Diskomlekau berhasil diinstal sebagai aplikasi PWA.");
 });
 
 document.getElementById("installPwaBtn").addEventListener("click", async () => {
-  if (!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  document.getElementById("installPwaBtn").classList.add("hidden");
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    renderInstallUi();
+    if (choice && choice.outcome === "accepted") {
+      showToast("Menginstal MOSFAD Diskomlekau ke perangkat...");
+    }
+    return;
+  }
+  installGuideDialog.showModal();
+});
+
+window.addEventListener("online", () => {
+  state.offlineCache = false;
+  saveState();
+  renderLinkButton();
+  renderKpis();
+  showToast("Koneksi jaringan pulih — Tactical Link ACTIVE.");
+});
+
+window.addEventListener("offline", () => {
+  state.offlineCache = true;
+  saveState();
+  renderLinkButton();
+  renderKpis();
+  showToast("Perangkat offline — Mode Offline Cache aktif.");
 });
 
 document.getElementById("toggleEnrollment").checked = state.settings.enrollment;
@@ -460,8 +772,10 @@ document.getElementById("toggleMgmt").checked = state.settings.allowMgmt;
 document.getElementById("toggleAutoJoin").checked = state.settings.autoJoin;
 
 drawTacticalQr();
+renderInstallUi();
 renderLinkButton();
 renderKpis();
+renderRiskFilters();
 renderDevices();
 renderSelectedReport();
 renderAlerts();

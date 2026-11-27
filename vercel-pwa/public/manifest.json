@@ -1,13 +1,18 @@
 {
+  "id": "/",
   "name": "MOSFAD: Mobile Security and Forensic Analyzer Diskomlekau",
   "short_name": "MOSFAD Diskomlekau",
   "description": "Pusat komando keamanan mobile taktis dan penganalisis forensik AI Diskomlekau.",
+  "lang": "id",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#0B1014",
   "theme_color": "#0B1014",
+  "prefer_related_applications": false,
   "categories": ["security", "utilities"],
   "icons": [
     {
@@ -27,6 +32,22 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Device Command Center",
+      "short_name": "Command",
+      "description": "Buka daftar perangkat taktis dan aksi massal",
+      "url": "/#command-center",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "AI Forensic Report",
+      "short_name": "Forensik",
+      "description": "Jalankan analisis forensik AI Gemini",
+      "url": "/#forensic-report",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = "mosfad-diskomlekau-v1";
+const CACHE_NAME = "mosfad-diskomlekau-v2";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -32,15 +32,17 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
 
-  // Never cache /api/* calls; always hit live backend
+  // Never cache /api/* calls; always hit live Vercel Serverless Function
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(
       fetch(event.request).catch(
         () =>
           new Response(
             JSON.stringify({
-              error: "Perangkat sedang offline. Sambungkan Tactical Link untuk analisis /api/analyze."
+              error:
+                "Perangkat sedang offline. Sambungkan Tactical Link untuk analisis /api/analyze."
             }),
             {
               status: 503,
@@ -54,6 +56,23 @@ self.addEventListener("fetch", (event) => {
 
   if (event.request.method !== "GET") return;
 
+  // Network-first for navigation requests with offline app-shell fallback
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match("/index.html"))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
