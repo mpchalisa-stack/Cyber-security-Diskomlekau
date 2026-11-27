@@ -1,13 +1,9 @@
 import React from "react";
-import { AlertTriangle, BellPlus, ShieldAlert } from "lucide-react";
+import { AlertTriangle, BellOff, ShieldAlert } from "lucide-react";
 
-export default function CriticalAlertFeedPanel({
-  alerts,
-  onAlertClick,
-  onSimulateEvent
-}) {
+export default function CriticalAlertFeedPanel({ alerts, onAlertClick }) {
   return (
-    <aside className="col-stack">
+    <aside id="section-alerts" className="col-stack col-right">
       <div className="panel">
         <div className="panel-header">
           <span className="panel-bar red" />
@@ -16,24 +12,18 @@ export default function CriticalAlertFeedPanel({
         </div>
 
         <div className="panel-body">
-          <button
-            type="button"
-            className="btn-tactical amber full"
-            onClick={onSimulateEvent}
-          >
-            <BellPlus size={15} />
-            + SIMULASI EVENT BARU
-          </button>
-
           <p className="text-muted" style={{ margin: 0, fontSize: "0.75rem" }}>
-            Klik kartu peringatan untuk memeriksa laporan forensik perangkat terkait.
+            Log peringatan aktual dari sumber data terhubung, analisis log, dan catatan tindakan IRT Diskomlekau.
           </p>
 
           <div className="alert-list">
             {alerts.length === 0 ? (
-              <p className="text-muted" style={{ fontSize: "0.8rem" }}>
-                Belum ada alert tercatat. Klik tombol simulasi atau jalankan analisis AI.
-              </p>
+              <div className="empty-source-box" style={{ padding: "18px 12px" }}>
+                <BellOff size={20} className="text-muted" />
+                <span className="mono text-muted" style={{ fontSize: "0.74rem" }}>
+                  TIDAK ADA PERINGATAN AKTIF — MENUNGGU SUMBER DATA
+                </span>
+              </div>
             ) : (
               alerts.map((item) => {
                 const tagText =

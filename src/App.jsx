@@ -1,82 +1,51 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bell, Cpu, Database, MonitorSmartphone } from "lucide-react";
 import TopBar from "./components/TopBar.jsx";
 import KpiCards from "./components/KpiCards.jsx";
-import ClientEnrollmentPanel from "./components/ClientEnrollmentPanel.jsx";
+import DataSourceAndEnrollmentPanel from "./components/DataSourceAndEnrollmentPanel.jsx";
 import DeviceCommandPanel from "./components/DeviceCommandPanel.jsx";
 import CriticalAlertFeedPanel from "./components/CriticalAlertFeedPanel.jsx";
 import {
-  DEFAULT_ALERTS,
-  DEFAULT_DEVICES,
-  SIMULATED_EVENT_TEMPLATES,
-  analyzeDeviceLogLocal
-} from "./data/mosfadData.js";
-
-const STORAGE_KEY = "mosfad_diskomlekau_react_v1";
-
-function buildInitialReports(devices) {
-  const map = {};
-  devices.forEach((dev) => {
-    map[dev.id] = analyzeDeviceLogLocal(dev, dev.defaultLog);
-  });
-  return map;
-}
-
-function loadPersistedState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      const devices =
-        Array.isArray(parsed.devices) && parsed.devices.length > 0
-          ? parsed.devices
-          : DEFAULT_DEVICES;
-      return {
-        offlineCache: Boolean(parsed.offlineCache),
-        devices,
-        alerts: Array.isArray(parsed.alerts) ? parsed.alerts : DEFAULT_ALERTS,
-        selectedDeviceId: parsed.selectedDeviceId || devices[1]?.id || devices[0].id,
-        settings: parsed.settings || {
-          enrollment: true,
-          allowMgmt: true,
-          autoJoin: true
-        },
-        reportsByDevice: parsed.reportsByDevice || buildInitialReports(devices)
-      };
-    }
-  } catch (_) {}
-
-  return {
-    offlineCache: typeof navigator !== "undefined" ? !navigator.onLine : false,
-    devices: DEFAULT_DEVICES,
-    alerts: DEFAULT_ALERTS,
-    selectedDeviceId: DEFAULT_DEVICES[1].id,
-    settings: { enrollment: true, allowMgmt: true, autoJoin: true },
-    reportsByDevice: buildInitialReports(DEFAULT_DEVICES)
-  };
-}
+  INITIAL_STATE,
+  clearPersistedWorkspace,
+  loadPersistedWorkspace,
+  savePersistedWorkspace
+} from "./utils/storage.js";
+import {
+  inspectRealDeviceLog,
+  normalizeIncomingPayload,
+  parseUploadedFileContent
+} from "./utils/dataIngestion.js";
 
 function clockNow() {
   return new Date().toTimeString().slice(0, 8);
 }
 
 function syncStampNow() {
-  const now = new Date();
-  const dd = String(now.getDate()).padStart(2, "0");
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  return `${dd}/${hh}:${mm} ARD`;
+  return new Date().toLocaleString("id-ID", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
 }
 
 export default function App() {
-  const [state, setState] = useState(() => loadPersistedState());
-  const [selectedFilter, setSelectedFilter] = useState(null);
-  const [checkedDeviceIds, setCheckedDeviceIds] = useState(() => new Set());
+  const [state, setState] = useState(INITIAL_STATE);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [isFetching, setIsFetching] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
+  const [selectedFilter, setSelectedFilter] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [checkedDeviceIds, setCheckedDeviceIds] = useState(() => new Set());
+  const [mobileSection, setMobileSection] = useState("command");
+
   const [showEnrollModal, setShowEnrollModal] = useState(false);
-  const [newCallsign, setNewCallsign] = useState("FALCON-08");
-  const [newModel, setNewModel] = useState("XCover7 Tactical");
-  const [newUnit, setNewUnit] = useState("DISKOMLEKAU-OPS");
+  const [regCallsign, setRegCallsign] = useState("");
+  const [regModel, setRegModel] = useState("");
+  const [regUnit, setRegUnit] = useState("");
+  const [regOs, setRegOs] = useState("");
 
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -90,20 +59,41 @@ export default function App() {
 
   const [toast, setToast] = useState("");
   const toastTimerRef = useRef(null);
-  const simCursorRef = useRef(0);
+  const endpointInputRef = useRef(null);
+  const hiddenFileInputRef = useRef(null);
 
-  const notify = (msg) => {
+  const notify = useCallback((msg) => {
     setToast(msg);
     clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(""), 3800);
-  };
+    toastTimerRef.current = setTimeout(() => setToast(""), 4000);
+  }, []);
 
+  // Hydrate from IndexedDB / localStorage on startup
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_) {}
-  }, [state]);
+    let active = true;
+    loadPersistedWorkspace().then((loaded) => {
+      if (!active) return;
+      const derivedStatus =
+        loaded.offlineCacheMode
+          ? "OFFLINE_CACHE"
+          : loaded.endpointUrl && loaded.devices.length > 0
+            ? loaded.connectionStatus || "DISCONNECTED"
+            : "DISCONNECTED";
+      setState({ ...loaded, connectionStatus: derivedStatus });
+      setIsHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
+  // Persist changes to IndexedDB + localStorage
+  useEffect(() => {
+    if (!isHydrated) return;
+    savePersistedWorkspace(state);
+  }, [state, isHydrated]);
+
+  // PWA install & network listeners
   useEffect(() => {
     const onBeforeInstall = (e) => {
       e.preventDefault();
@@ -112,55 +102,187 @@ export default function App() {
     const onAppInstalled = () => {
       setDeferredInstallPrompt(null);
       setIsStandalone(true);
-      notify("MOSFAD Diskomlekau berhasil diinstal ke perangkat sebagai PWA.");
-    };
-    const onOnline = () => {
-      setState((prev) => ({ ...prev, offlineCache: false }));
-      notify("Koneksi aktif — Tactical Link kembali ONLINE.");
+      notify("MOSFAD Diskomlekau berhasil diinstal ke perangkat.");
     };
     const onOffline = () => {
-      setState((prev) => ({ ...prev, offlineCache: true }));
-      notify("Koneksi terputus — Beralih ke mode Offline Cache.");
+      setState((prev) => ({
+        ...prev,
+        offlineCacheMode: true,
+        connectionStatus: "OFFLINE_CACHE"
+      }));
+      notify("Perangkat offline — beralih ke mode Offline Cache.");
+    };
+    const onOnline = () => {
+      setState((prev) => ({
+        ...prev,
+        offlineCacheMode: false,
+        connectionStatus: prev.endpointUrl && prev.lastSyncAt ? "LIVE" : "DISCONNECTED"
+      }));
+      notify("Koneksi jaringan kembali tersedia.");
     };
 
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onAppInstalled);
-    window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
 
     return () => {
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
       window.removeEventListener("appinstalled", onAppInstalled);
-      window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
     };
-  }, []);
+  }, [notify]);
 
-  const selectedDevice = useMemo(
-    () =>
-      state.devices.find((d) => d.id === state.selectedDeviceId) ||
-      state.devices[0] ||
-      null,
-    [state.devices, state.selectedDeviceId]
-  );
+  const handleSyncEndpoint = useCallback(async () => {
+    const url = state.endpointUrl.trim();
+    if (!url) {
+      notify("Masukkan URL Endpoint API/JSON terlebih dahulu.");
+      endpointInputRef.current?.focus();
+      return;
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setState((prev) => ({
+        ...prev,
+        offlineCacheMode: true,
+        connectionStatus: "OFFLINE_CACHE"
+      }));
+      notify("Tidak ada koneksi internet. Menampilkan data Offline Cache.");
+      return;
+    }
 
-  const activeReport = useMemo(() => {
-    if (!selectedDevice) return null;
-    return (
-      state.reportsByDevice[selectedDevice.id] ||
-      analyzeDeviceLogLocal(selectedDevice, selectedDevice.defaultLog)
-    );
-  }, [selectedDevice, state.reportsByDevice]);
+    setIsFetching(true);
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: "application/json" }
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const json = await response.json();
+      const normalized = normalizeIncomingPayload(json, url);
+      const stamp = syncStampNow();
 
-  const handleToggleTacticalLink = () => {
+      setState((prev) => {
+        // Preserve any local isolation flags if matching IDs exist
+        const prevMap = new Map(prev.devices.map((d) => [d.id, d]));
+        const mergedDevices = normalized.devices.map((d) => {
+          const existing = prevMap.get(d.id);
+          if (existing?.isIsolated) {
+            return { ...d, isIsolated: true, riskLevel: "ISOLATED" };
+          }
+          return d;
+        });
+
+        return {
+          ...prev,
+          offlineCacheMode: false,
+          connectionStatus: "LIVE",
+          lastSyncAt: stamp,
+          sourceLabel: `Endpoint (${new URL(url).host})`,
+          devices: mergedDevices,
+          alerts: normalized.alerts,
+          reportsByDevice: { ...prev.reportsByDevice, ...normalized.reportsByDevice },
+          mdmServerUrl: normalized.mdmServerUrl || prev.mdmServerUrl,
+          mdmToken: normalized.mdmToken || prev.mdmToken,
+          selectedDeviceId:
+            mergedDevices.find((d) => d.id === prev.selectedDeviceId)?.id ||
+            mergedDevices[0]?.id ||
+            ""
+        };
+      });
+      notify(`Sinkronisasi berhasil: ${normalized.devices.length} perangkat dimuat.`);
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        connectionStatus: prev.devices.length > 0 && prev.offlineCacheMode ? "OFFLINE_CACHE" : "DISCONNECTED"
+      }));
+      notify(`Gagal mengambil data dari endpoint: ${err.message}`);
+    } finally {
+      setIsFetching(false);
+    }
+  }, [state.endpointUrl, notify]);
+
+  // Optional auto-poll when configured and online
+  useEffect(() => {
+    if (!state.autoPollSec || state.autoPollSec <= 0 || !state.endpointUrl.trim() || state.offlineCacheMode) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      handleSyncEndpoint();
+    }, state.autoPollSec * 1000);
+    return () => clearInterval(timer);
+  }, [state.autoPollSec, state.endpointUrl, state.offlineCacheMode, handleSyncEndpoint]);
+
+  const handleFilesSelected = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    let totalLoadedDevices = [];
+    let totalLoadedAlerts = [];
+    let mergedReports = {};
+    let loadedMdmServer = "";
+    let loadedMdmToken = "";
+    const fileNames = [];
+
+    for (const file of files) {
+      try {
+        const text = await file.text();
+        const parsed = parseUploadedFileContent(file.name, text);
+        totalLoadedDevices = [...totalLoadedDevices, ...parsed.devices];
+        totalLoadedAlerts = [...totalLoadedAlerts, ...parsed.alerts];
+        mergedReports = { ...mergedReports, ...parsed.reportsByDevice };
+        if (parsed.mdmServerUrl) loadedMdmServer = parsed.mdmServerUrl;
+        if (parsed.mdmToken) loadedMdmToken = parsed.mdmToken;
+        fileNames.push(file.name);
+      } catch (err) {
+        notify(`Gagal membaca '${file.name}': ${err.message}`);
+      }
+    }
+
+    if (totalLoadedDevices.length === 0) return;
+
+    const stamp = syncStampNow();
     setState((prev) => {
-      const nextOffline = !prev.offlineCache;
+      const existingById = new Map(prev.devices.map((d) => [d.id, d]));
+      totalLoadedDevices.forEach((d) => existingById.set(d.id, d));
+      const combinedDevices = Array.from(existingById.values());
+
+      return {
+        ...prev,
+        connectionStatus: prev.offlineCacheMode ? "OFFLINE_CACHE" : "LIVE",
+        lastSyncAt: stamp,
+        sourceLabel: `Berkas: ${fileNames.join(", ")}`,
+        devices: combinedDevices,
+        alerts: [...totalLoadedAlerts, ...prev.alerts],
+        reportsByDevice: { ...prev.reportsByDevice, ...mergedReports },
+        mdmServerUrl: loadedMdmServer || prev.mdmServerUrl,
+        mdmToken: loadedMdmToken || prev.mdmToken,
+        selectedDeviceId: totalLoadedDevices[0]?.id || prev.selectedDeviceId
+      };
+    });
+
+    notify(`Berhasil memuat ${totalLoadedDevices.length} record dari ${fileNames.join(", ")}.`);
+  };
+
+  const handleToggleOfflineMode = () => {
+    setState((prev) => {
+      const nextOffline = !prev.offlineCacheMode;
+      const nextStatus = nextOffline
+        ? "OFFLINE_CACHE"
+        : prev.endpointUrl && prev.lastSyncAt
+          ? "LIVE"
+          : "DISCONNECTED";
       notify(
         nextOffline
-          ? "Mode OFFLINE CACHE aktif — Menggunakan cache lokal & mesin forensik internal."
-          : "TACTICAL LINK: ACTIVE — Siap sinkronisasi telemetri."
+          ? "Mode OFFLINE CACHE diaktifkan — membaca dari cache lokal IndexedDB."
+          : "Mode Offline Cache dinonaktifkan."
       );
-      return { ...prev, offlineCache: nextOffline };
+      return {
+        ...prev,
+        offlineCacheMode: nextOffline,
+        connectionStatus: nextStatus
+      };
     });
   };
 
@@ -177,83 +299,115 @@ export default function App() {
     setShowInstallGuide(true);
   };
 
-  const handleDownloadProfile = (format) => {
-    const isJson = format === "json";
-    const content = isJson
-      ? JSON.stringify(
-          {
-            profileName: "MOSFAD-DISKOMLEKAU-MDM-TACTICAL",
-            organization: "Diskomlekau Cyber & Forensic Command",
-            zeroTouch: state.settings,
-            generatedAt: new Date().toISOString()
-          },
-          null,
-          2
-        )
-      : `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>PayloadDisplayName</key>\n  <string>MOSFAD Diskomlekau Tactical MDM</string>\n  <key>ZeroTouchEnrollment</key>\n  <${state.settings.enrollment}/>\n  <key>AllowDeviceManagement</key>\n  <${state.settings.allowMgmt}/>\n  <key>AutomaticJoin</key>\n  <${state.settings.autoJoin}/>\n</dict>\n</plist>`;
-
-    const blob = new Blob([content], {
-      type: isJson ? "application/json" : "application/x-apple-aspen-config"
+  const handleExportWorkspaceJson = () => {
+    if (state.devices.length === 0) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      sourceLabel: state.sourceLabel,
+      mdmServerUrl: state.mdmServerUrl,
+      enrollmentSettings: state.enrollmentSettings,
+      devices: state.devices,
+      alerts: state.alerts
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json"
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `mosfad-diskomlekau-mdm.${format}`;
+    a.download = `mosfad-diskomlekau-export-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    notify(`Profil MDM (.${format}) berhasil diunduh.`);
+    notify("Data perangkat & alert berhasil diekspor ke JSON.");
   };
 
-  const handleEnrollSubmit = (e) => {
+  const handleClearLocalCache = async () => {
+    await clearPersistedWorkspace();
+    setCheckedDeviceIds(new Set());
+    setSelectedFilter(null);
+    setSearchQuery("");
+    setState({ ...INITIAL_STATE });
+    notify("Cache lokal dibersihkan. Menunggu sumber data nyata.");
+  };
+
+  const handleRegisterRealUnit = (e) => {
     e.preventDefault();
-    const callsign = newCallsign.trim().toUpperCase() || "FALCON-08";
-    const model = newModel.trim() || "XCover7 Tactical";
-    const unitCode = newUnit.trim() || "DISKOMLEKAU-OPS";
+    const callsign = regCallsign.trim().toUpperCase();
+    const model = regModel.trim();
+    if (!callsign || !model) return;
+
+    const unitCode = regUnit.trim() || "-";
+    const osVersion = regOs.trim() || "Android";
+    const stamp = syncStampNow();
 
     const newDev = {
-      id: `dev-${Date.now()}`,
+      id: `unit-${callsign.toLowerCase().replace(/[^a-z0-9_-]/g, "")}-${Date.now()}`,
       callsign,
       model,
-      lastSync: syncStampNow(),
+      lastSync: stamp,
       backgroundDataMb: 0,
       riskLevel: "SECURE",
       unitCode,
-      osVersion: "Android 15 Hardened",
+      osVersion,
       isIsolated: false,
-      defaultLog: `enrollment=ZERO_TOUCH unit=${unitCode} selinux=ENFORCING`
+      rawLog: ""
     };
-    const report = analyzeDeviceLogLocal(newDev, newDev.defaultLog);
-    const newAlert = {
-      id: `alt-${Date.now()}`,
+
+    const report = inspectRealDeviceLog(newDev, "");
+    const regAlert = {
+      id: `alt-reg-${Date.now()}`,
       timestamp: clockNow(),
-      title: "CLIENT ENROLLED",
+      title: "UNIT TERDAFTAR",
       callsign,
       severity: "OPERATIONAL",
-      detail: `Perangkat ${model} berhasil didaftarkan via Zero-Touch MDM.`
+      detail: `Registrasi unit ${model} (${unitCode}) dicatat ke inventaris MDM.`
     };
 
     setState((prev) => ({
       ...prev,
+      lastSyncAt: stamp,
+      sourceLabel: prev.sourceLabel || "Input Registrasi Unit",
       devices: [newDev, ...prev.devices],
-      alerts: [newAlert, ...prev.alerts],
-      selectedDeviceId: newDev.id,
-      reportsByDevice: { ...prev.reportsByDevice, [newDev.id]: report }
+      alerts: [regAlert, ...prev.alerts],
+      reportsByDevice: { ...prev.reportsByDevice, [newDev.id]: report },
+      selectedDeviceId: newDev.id
     }));
+
+    setRegCallsign("");
+    setRegModel("");
+    setRegUnit("");
+    setRegOs("");
     setShowEnrollModal(false);
-    notify(`Perangkat ${callsign} berhasil di-enroll ke MOSFAD.`);
+    notify(`Unit ${callsign} berhasil didaftarkan.`);
   };
 
-  const handleRunAnalysis = async (device, rawLog) => {
-    const cleanLog = (rawLog || "").trim();
+  const selectedDevice = useMemo(
+    () =>
+      state.devices.find((d) => d.id === state.selectedDeviceId) ||
+      state.devices[0] ||
+      null,
+    [state.devices, state.selectedDeviceId]
+  );
+
+  const activeReport = useMemo(() => {
+    if (!selectedDevice) return null;
+    return (
+      state.reportsByDevice[selectedDevice.id] ||
+      inspectRealDeviceLog(selectedDevice, selectedDevice.rawLog)
+    );
+  }, [selectedDevice, state.reportsByDevice]);
+
+  const handleRunAnalysis = async (device, rawLogInput) => {
+    const cleanLog = String(rawLogInput || "").trim();
     if (!cleanLog) {
-      notify("Masukkan log telemetri perangkat terlebih dahulu.");
+      notify("Tempel atau muat log telemetri nyata terlebih dahulu.");
       return;
     }
 
     setIsAnalyzing(true);
     let report = null;
 
-    if (!state.offlineCache) {
+    if (!state.offlineCacheMode && typeof navigator !== "undefined" && navigator.onLine) {
       try {
         const res = await fetch("/api/analyze", {
           method: "POST",
@@ -270,19 +424,15 @@ export default function App() {
         });
         if (res.ok) {
           const data = await res.json();
-          report = {
-            ...data,
-            deviceId: device.id,
-            generatedAt: clockNow()
-          };
+          report = { ...data, deviceId: device.id, generatedAt: clockNow() };
         }
       } catch (_) {
-        // Fallback smoothly to built-in Indonesian forensic engine
+        // Fallback to deterministic real-log inspector
       }
     }
 
     if (!report) {
-      report = analyzeDeviceLogLocal(device, cleanLog);
+      report = inspectRealDeviceLog(device, cleanLog);
     }
 
     const stamp = syncStampNow();
@@ -291,37 +441,38 @@ export default function App() {
         d.id === device.id
           ? {
               ...d,
+              rawLog: cleanLog,
               lastSync: stamp,
-              lastAnalyzedLog: cleanLog,
               riskLevel: d.isIsolated ? "ISOLATED" : report.riskLevel
             }
           : d
       );
-      const shouldLog = report.riskLevel === "CRITICAL" || report.riskLevel === "WATCH";
-      const nextAlerts = shouldLog
-        ? [
-            {
-              id: `alt-${Date.now()}`,
-              timestamp: clockNow(),
-              title: report.alertTitle || "FORENSIC ALERT",
-              callsign: device.callsign,
-              severity: report.riskLevel,
-              detail: report.alertDetail || report.irtRecommendation
-            },
-            ...prev.alerts
-          ]
-        : prev.alerts;
+
+      const newAlerts =
+        report.riskLevel === "CRITICAL" || report.riskLevel === "WATCH"
+          ? [
+              {
+                id: `alt-log-${Date.now()}`,
+                timestamp: clockNow(),
+                title: report.alertTitle,
+                callsign: device.callsign,
+                severity: report.riskLevel,
+                detail: report.alertDetail
+              },
+              ...prev.alerts
+            ]
+          : prev.alerts;
 
       return {
         ...prev,
         devices: updatedDevices,
-        alerts: nextAlerts,
+        alerts: newAlerts,
         reportsByDevice: { ...prev.reportsByDevice, [device.id]: report }
       };
     });
 
     setIsAnalyzing(false);
-    notify(`Laporan forensik ${device.callsign} (${report.aiModel}) diperbarui.`);
+    notify(`Inspeksi log ${device.callsign} selesai (${report.aiModel}).`);
   };
 
   const handleToggleIsolateSelected = () => {
@@ -332,44 +483,34 @@ export default function App() {
     setState((prev) => {
       const updatedDevices = prev.devices.map((d) => {
         if (d.id !== selectedDevice.id) return d;
-        const nextDev = willIsolate
+        return willIsolate
           ? { ...d, isIsolated: true, riskLevel: "ISOLATED", lastSync: stamp }
-          : {
-              ...d,
-              isIsolated: false,
-              riskLevel: "SECURE",
-              backgroundDataMb: 36,
-              lastSync: stamp
-            };
-        return nextDev;
+          : { ...d, isIsolated: false, riskLevel: "SECURE", lastSync: stamp };
       });
       const updatedTarget = updatedDevices.find((d) => d.id === selectedDevice.id);
-      const nextReport = analyzeDeviceLogLocal(
-        updatedTarget,
-        updatedTarget.lastAnalyzedLog || updatedTarget.defaultLog
-      );
-      const newAlert = {
-        id: `alt-${Date.now()}`,
+      const nextReport = inspectRealDeviceLog(updatedTarget, updatedTarget.rawLog);
+      const irtAlert = {
+        id: `alt-irt-${Date.now()}`,
         timestamp: clockNow(),
         title: willIsolate ? "IRT ISOLATION SENT" : "DEVICE RESTORED",
         callsign: selectedDevice.callsign,
         severity: "OPERATIONAL",
         detail: willIsolate
-          ? "Tim IRT Diskomlekau dikirim; jaringan perangkat diisolasi penuh."
-          : "Karantina perangkat dicabut setelah verifikasi MDM bersih."
+          ? "Status perangkat diperbarui menjadi ISOLATED dan pencatatan pengiriman IRT Diskomlekau tersimpan."
+          : "Karantina perangkat dicabut; status dipulihkan ke SECURE."
       };
       return {
         ...prev,
         devices: updatedDevices,
-        alerts: [newAlert, ...prev.alerts],
+        alerts: [irtAlert, ...prev.alerts],
         reportsByDevice: { ...prev.reportsByDevice, [selectedDevice.id]: nextReport }
       };
     });
 
     notify(
       willIsolate
-        ? `Perintah isolasi & pengiriman Tim IRT untuk ${selectedDevice.callsign} aktif.`
-        : `Koneksi ${selectedDevice.callsign} dipulihkan ke status SECURE.`
+        ? `Perangkat ${selectedDevice.callsign} ditandai ISOLATED & log IRT dicatat.`
+        : `Koneksi ${selectedDevice.callsign} dipulihkan ke SECURE.`
     );
   };
 
@@ -409,19 +550,16 @@ export default function App() {
       const updatedDevices = prev.devices.map((d) => {
         if (!checkedDeviceIds.has(d.id)) return d;
         const nextDev = { ...d, isIsolated: true, riskLevel: "ISOLATED", lastSync: stamp };
-        nextReports[d.id] = analyzeDeviceLogLocal(
-          nextDev,
-          nextDev.lastAnalyzedLog || nextDev.defaultLog
-        );
+        nextReports[d.id] = inspectRealDeviceLog(nextDev, nextDev.rawLog);
         return nextDev;
       });
       const newAlerts = newlyIsolated.map((d, idx) => ({
-        id: `alt-${Date.now()}-${idx}`,
+        id: `alt-batch-iso-${Date.now()}-${idx}`,
         timestamp: nowTime,
         title: "BATCH IRT ISOLATION",
         callsign: d.callsign,
         severity: "OPERATIONAL",
-        detail: "Isolasi massal aktif; Tim IRT Diskomlekau dikirim dan akses jaringan diputus."
+        detail: "Isolasi massal dicatat dan pengiriman Tim IRT Diskomlekau diaktifkan."
       }));
       return {
         ...prev,
@@ -434,8 +572,8 @@ export default function App() {
     setCheckedDeviceIds(new Set());
     notify(
       newlyIsolated.length > 0
-        ? `${newlyIsolated.length} perangkat diisolasi massal & Tim IRT dikirim.`
-        : `${targets.length} perangkat terpilih sudah dalam status ISOLATED.`
+        ? `${newlyIsolated.length} perangkat diisolasi massal.`
+        : `${targets.length} perangkat terpilih sudah berstatus ISOLATED.`
     );
   };
 
@@ -454,21 +592,18 @@ export default function App() {
           ...d,
           isIsolated: false,
           riskLevel: "SECURE",
-          backgroundDataMb: 0,
-          lastSync: stamp,
-          lastAnalyzedLog: "",
-          defaultLog: `enrollment=ZERO_TOUCH_REENROLLED unit=${d.unitCode} selinux=ENFORCING`
+          lastSync: stamp
         };
-        nextReports[d.id] = analyzeDeviceLogLocal(nextDev, nextDev.defaultLog);
+        nextReports[d.id] = inspectRealDeviceLog(nextDev, nextDev.rawLog);
         return nextDev;
       });
       const newAlerts = targets.map((d, idx) => ({
-        id: `alt-${Date.now()}-${idx}`,
+        id: `alt-batch-reenroll-${Date.now()}-${idx}`,
         timestamp: nowTime,
         title: "BATCH RE-ENROLLED",
         callsign: d.callsign,
         severity: "OPERATIONAL",
-        detail: `Re-enrollment MDM Zero-Touch (${d.model}) selesai; status dipulihkan ke SECURE.`
+        detail: `Re-enrollment MDM (${d.model}) dicatat; status dipulihkan ke SECURE.`
       }));
       return {
         ...prev,
@@ -479,56 +614,15 @@ export default function App() {
     });
 
     setCheckedDeviceIds(new Set());
-    notify(`${targets.length} perangkat berhasil di-re-enroll ke MDM Zero-Touch.`);
+    notify(`${targets.length} perangkat berhasil di-re-enroll.`);
   };
 
-  const handleSimulateEvent = () => {
-    const template =
-      SIMULATED_EVENT_TEMPLATES[simCursorRef.current % SIMULATED_EVENT_TEMPLATES.length];
-    simCursorRef.current += 1;
-
-    const stamp = syncStampNow();
-    const nowTime = clockNow();
-
-    setState((prev) => {
-      const target =
-        prev.devices.find((d) => d.callsign === template.targetCallsign) || prev.devices[0];
-      const nextReports = { ...prev.reportsByDevice };
-
-      const updatedDevices = prev.devices.map((d) => {
-        if (d.id !== target.id) return d;
-        const nextLog = `${d.defaultLog}; ${template.logAppend}`;
-        const nextDev = {
-          ...d,
-          isIsolated: false,
-          riskLevel: template.severity,
-          backgroundDataMb: d.backgroundDataMb + template.backgroundDataMbDelta,
-          lastSync: stamp,
-          lastAnalyzedLog: nextLog
-        };
-        nextReports[d.id] = analyzeDeviceLogLocal(nextDev, nextLog);
-        return nextDev;
-      });
-
-      const newAlert = {
-        id: `alt-sim-${Date.now()}`,
-        timestamp: nowTime,
-        title: template.title,
-        callsign: target.callsign,
-        severity: template.severity,
-        detail: template.detail
-      };
-
-      return {
-        ...prev,
-        devices: updatedDevices,
-        alerts: [newAlert, ...prev.alerts],
-        selectedDeviceId: target.id,
-        reportsByDevice: nextReports
-      };
-    });
-
-    notify(`Simulasi event [${template.severity}] pada ${template.targetCallsign} ditambahkan.`);
+  const scrollToSection = (sectionKey, elementId) => {
+    setMobileSection(sectionKey);
+    const el = document.getElementById(elementId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   };
 
   const handleAlertClick = (callsign) => {
@@ -537,33 +631,57 @@ export default function App() {
     );
     if (matched) {
       setState((prev) => ({ ...prev, selectedDeviceId: matched.id }));
+      scrollToSection("forensic", "section-forensic");
     }
   };
 
   return (
     <>
       <TopBar
-        offlineCache={state.offlineCache}
-        onToggleTacticalLink={handleToggleTacticalLink}
+        connectionStatus={state.connectionStatus}
+        isFetching={isFetching}
         isStandalone={isStandalone}
         canPromptInstall={Boolean(deferredInstallPrompt)}
         onInstallClick={handleInstallClick}
+        onToggleOfflineMode={handleToggleOfflineMode}
+        onOpenSourceSettings={() => {
+          scrollToSection("source", "section-source");
+          setTimeout(() => endpointInputRef.current?.focus(), 250);
+        }}
       />
 
       <main className="dashboard">
-        <KpiCards devices={state.devices} offlineCache={state.offlineCache} />
+        <KpiCards devices={state.devices} connectionStatus={state.connectionStatus} />
 
         <section className="command-layout">
-          <ClientEnrollmentPanel
-            settings={state.settings}
+          <DataSourceAndEnrollmentPanel
+            endpointUrl={state.endpointUrl}
+            autoPollSec={state.autoPollSec}
+            isFetching={isFetching}
+            lastSyncAt={state.lastSyncAt}
+            sourceLabel={state.sourceLabel}
+            mdmServerUrl={state.mdmServerUrl}
+            mdmToken={state.mdmToken}
+            devicesCount={state.devices.length}
+            settings={state.enrollmentSettings}
+            endpointInputRef={endpointInputRef}
+            onEndpointUrlChange={(val) =>
+              setState((prev) => ({ ...prev, endpointUrl: val }))
+            }
+            onAutoPollChange={(sec) =>
+              setState((prev) => ({ ...prev, autoPollSec: sec }))
+            }
+            onSyncEndpoint={handleSyncEndpoint}
+            onFilesSelected={handleFilesSelected}
+            onMdmConfigChange={({ mdmServerUrl, mdmToken }) =>
+              setState((prev) => ({ ...prev, mdmServerUrl, mdmToken }))
+            }
             onUpdateSettings={(next) =>
-              setState((prev) => ({ ...prev, settings: next }))
+              setState((prev) => ({ ...prev, enrollmentSettings: next }))
             }
-            onDownloadProfile={handleDownloadProfile}
+            onExportWorkspaceJson={handleExportWorkspaceJson}
+            onClearLocalCache={handleClearLocalCache}
             onOpenEnrollModal={() => setShowEnrollModal(true)}
-            onQrSimulated={(token) =>
-              notify(`Token Zero-Touch QR (${token}) siap dipindai perangkat.`)
-            }
           />
 
           <DeviceCommandPanel
@@ -571,8 +689,10 @@ export default function App() {
             selectedDevice={selectedDevice}
             checkedDeviceIds={checkedDeviceIds}
             selectedFilter={selectedFilter}
+            searchQuery={searchQuery}
             activeReport={activeReport}
             isAnalyzing={isAnalyzing}
+            onSearchChange={setSearchQuery}
             onFilterChange={setSelectedFilter}
             onSelectDevice={(id) =>
               setState((prev) => ({ ...prev, selectedDeviceId: id }))
@@ -584,54 +704,129 @@ export default function App() {
             onBatchReEnroll={handleBatchReEnroll}
             onRunAnalysis={handleRunAnalysis}
             onToggleIsolateSelected={handleToggleIsolateSelected}
+            onRequestLoadFile={() => hiddenFileInputRef.current?.click()}
+            onRequestConfigEndpoint={() => {
+              scrollToSection("source", "section-source");
+              setTimeout(() => endpointInputRef.current?.focus(), 250);
+            }}
           />
 
           <CriticalAlertFeedPanel
             alerts={state.alerts}
             onAlertClick={handleAlertClick}
-            onSimulateEvent={handleSimulateEvent}
           />
         </section>
       </main>
+
+      <input
+        ref={hiddenFileInputRef}
+        type="file"
+        accept=".json,.ndjson,.log,.txt,application/json,text/plain"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            handleFilesSelected(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
+
+      {/* MOBILE BOTTOM QUICK NAVIGATION (< 768px) */}
+      <nav className="mobile-quick-nav" aria-label="Navigasi Cepat Mobile">
+        <button
+          type="button"
+          className={`mobile-nav-btn mono ${mobileSection === "command" ? "active" : ""}`}
+          onClick={() => scrollToSection("command", "section-command")}
+        >
+          <MonitorSmartphone size={18} />
+          PERANGKAT
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn mono ${mobileSection === "forensic" ? "active" : ""}`}
+          onClick={() => scrollToSection("forensic", "section-forensic")}
+        >
+          <Cpu size={18} />
+          FORENSIK
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn mono ${mobileSection === "source" ? "active" : ""}`}
+          onClick={() => scrollToSection("source", "section-source")}
+        >
+          <Database size={18} />
+          SUMBER
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn mono ${mobileSection === "alerts" ? "active" : ""}`}
+          onClick={() => scrollToSection("alerts", "section-alerts")}
+        >
+          <Bell size={18} />
+          ALERT ({state.alerts.length})
+        </button>
+      </nav>
 
       {showEnrollModal && (
         <div
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Enroll Perangkat Baru"
+          aria-label="Daftarkan Unit Perangkat Nyata"
         >
-          <form className="modal-card" onSubmit={handleEnrollSubmit}>
-            <h3>ENROLL PERANGKAT TAKTIS BARU</h3>
-            <label className="form-field">
-              Callsign Unit
+          <form className="modal-card" onSubmit={handleRegisterRealUnit}>
+            <h3>DAFTARKAN UNIT PERANGKAT</h3>
+            <div className="field-group">
+              <label className="field-label mono" htmlFor="regCallsignInput">
+                CALLSIGN UNIT (WAJIB)
+              </label>
               <input
+                id="regCallsignInput"
                 className="tactical-input mono"
                 required
-                value={newCallsign}
-                onChange={(e) => setNewCallsign(e.target.value)}
-                placeholder="FALCON-08"
+                value={regCallsign}
+                onChange={(e) => setRegCallsign(e.target.value)}
+                placeholder="Masukkan callsign resmi unit"
               />
-            </label>
-            <label className="form-field">
-              Model Perangkat Rugged
+            </div>
+            <div className="field-group">
+              <label className="field-label mono" htmlFor="regModelInput">
+                MODEL PERANGKAT (WAJIB)
+              </label>
               <input
+                id="regModelInput"
                 className="tactical-input"
                 required
-                value={newModel}
-                onChange={(e) => setNewModel(e.target.value)}
-                placeholder="XCover7 Tactical"
+                value={regModel}
+                onChange={(e) => setRegModel(e.target.value)}
+                placeholder="Masukkan model perangkat"
               />
-            </label>
-            <label className="form-field">
-              Unit / Kesatuan
+            </div>
+            <div className="field-group">
+              <label className="field-label mono" htmlFor="regUnitInput">
+                KODE UNIT / KESATUAN
+              </label>
               <input
+                id="regUnitInput"
                 className="tactical-input mono"
-                value={newUnit}
-                onChange={(e) => setNewUnit(e.target.value)}
-                placeholder="DISKOMLEKAU-OPS"
+                value={regUnit}
+                onChange={(e) => setRegUnit(e.target.value)}
+                placeholder="Opsional"
               />
-            </label>
+            </div>
+            <div className="field-group">
+              <label className="field-label mono" htmlFor="regOsInput">
+                VERSI OS
+              </label>
+              <input
+                id="regOsInput"
+                className="tactical-input"
+                value={regOs}
+                onChange={(e) => setRegOs(e.target.value)}
+                placeholder="Contoh: Android 15"
+              />
+            </div>
             <div className="modal-actions">
               <button
                 type="button"
@@ -641,7 +836,7 @@ export default function App() {
                 BATAL
               </button>
               <button type="submit" className="btn-tactical green">
-                ENROLL
+                SIMPAN UNIT
               </button>
             </div>
           </form>
@@ -658,18 +853,18 @@ export default function App() {
           <div className="modal-card">
             <h3>INSTAL MOSFAD KE LAYAR UTAMA (PWA)</h3>
             <p className="text-muted" style={{ margin: 0, fontSize: "0.82rem" }}>
-              Jika prompt instalasi otomatis belum muncul di browser Anda, ikuti langkah berikut:
+              Ikuti langkah berikut apabila prompt instalasi browser belum muncul otomatis:
             </p>
             <ul className="install-steps">
               <li>
-                <strong>Android (Chrome):</strong> Ketuk menu <strong>⋮</strong> di kanan atas, lalu pilih{" "}
+                <strong>Android (Chrome):</strong> Ketuk menu <strong>⋮</strong> lalu pilih{" "}
                 <em>Instal aplikasi</em> atau <em>Tambahkan ke layar utama</em>.
               </li>
               <li>
-                <strong>Desktop (Chrome / Edge):</strong> Klik ikon <em>Install</em> di bilah alamat browser.
+                <strong>Desktop (Chrome / Edge):</strong> Klik ikon <em>Install</em> pada bilah alamat browser.
               </li>
               <li>
-                <strong>iPhone / iPad (Safari):</strong> Ketuk ikon <em>Bagikan (Share)</em> lalu pilih{" "}
+                <strong>iOS (Safari):</strong> Ketuk tombol <em>Bagikan (Share)</em> lalu pilih{" "}
                 <em>Tambah ke Layar Utama</em>.
               </li>
             </ul>
@@ -679,7 +874,7 @@ export default function App() {
                 className="btn-tactical blue"
                 onClick={() => setShowInstallGuide(false)}
               >
-                MENGERTI
+                TUTUP
               </button>
             </div>
           </div>
