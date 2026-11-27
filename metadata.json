@@ -1,0 +1,8 @@
+{
+  "name": "Remix MOSFAD Diskomlekau",
+  "description": "Tactical mobile security and forensic analyzer dashboard for secure device management and real-time threat monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
